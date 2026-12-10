@@ -43,6 +43,29 @@ jobs:
           npx tsx -e "import('@computesdk/e2b').then(async ({ e2b }) => { try { const c = e2b({ apiKey: process.env.GETROLLOUTS_API_KEY, domain: 'getrollouts.dev' }); const s = await c.sandbox.create(); const r = await s.runCommand('node -v'); console.log('preflight ok', (r.stdout || '').trim()); await s.destroy(); } catch (e) { console.log('preflight failed:', String(e && e.message || e).slice(0, 300)); } })" || true
           npx tsx packages/benchsdk-runner/dist/bin.js run benchmarks/sandbox/tti.bench.ts \
             --provider getrollouts --iterations "$ITERATIONS" --concurrency "$CONCURRENCY" --no-ingest
+      # Diagnostics after the benchmark, so they cannot influence it: network round trips to the API
+      # and the same burst split into create and first command, plus single sandboxes without load.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Diagnostics (network and create/command split)
+        env:
+          E2B_DOMAIN: getrollouts.dev
+          E2B_API_KEY: ${{ secrets.GETROLLOUTS_API_KEY }}
+        run: |
+          mkdir -p results/burst_tti
+          {
+            echo "== round trips: TCP connect, TLS done, first byte of /health (seconds), 10x"
+            for i in $(seq 10); do curl -s -o /dev/null -m 10 -w '%{time_connect} %{time_appconnect} %{time_starttransfer}\n' https://api.getrollouts.dev/health; done
+            echo "== TCP traceroute to port 443"
+            sudo apt-get install -y -qq traceroute >/dev/null 2>&1 || true
+            sudo traceroute -T -p 443 -q 3 -n -w 2 -m 25 api.getrollouts.dev 2>&1 || true
+            pip install -q e2b
+            echo "== single sandboxes without load (create, command, tti in seconds)"
+            for i in 1 2 3 4 5; do python getrollouts-diag/burst.py 1 single; done
+            echo "== burst of 100, split into create and command"
+            python getrollouts-diag/burst.py 100 burst100
+          } 2>&1 | tee results/burst_tti/diag.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
