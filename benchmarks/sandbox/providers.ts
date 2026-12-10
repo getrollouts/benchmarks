@@ -180,6 +180,13 @@ export const providers: ProviderConfig[] = [
     sandboxOptions: { templateId: 'base-8cpu-16gb', timeout: 600_000 },
   },
   {
+    // getrollouts.dev runs the E2B API, so the stock E2B adapter works with its domain.
+    // Default template (base); the bench only needs `node -v`.
+    name: 'getrollouts',
+    requiredEnvVars: ['GETROLLOUTS_API_KEY'],
+    createCompute: () => e2b({ apiKey: process.env.GETROLLOUTS_API_KEY!, domain: 'getrollouts.dev' }),
+  },
+  {
     // Self-hosted firecrab host(s) on EC2 — comma-separated SSH targets + key
     // (one entry for a single host; a pool comes from host/pool-up.sh). The
     // adapter self-opens per-host API tunnels, derives the exec jumphosts,

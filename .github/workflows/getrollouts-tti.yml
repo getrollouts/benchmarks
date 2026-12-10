@@ -1,0 +1,44 @@
+name: getrollouts TTI test
+
+# Own test run of the unchanged ComputeSDK TTI benchmark against getrollouts.dev,
+# on a GitHub-hosted runner. Triggered by pushes to this branch only, results are
+# not ingested anywhere (--no-ingest) and are kept as a workflow artifact.
+on:
+  push:
+    branches: [getrollouts-tti]
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ITERATIONS: '100'
+      CONCURRENCY: '100'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: 'pnpm'
+      - name: Runner location
+        run: curl -s -m 10 https://ipinfo.io/json | jq -r '"runner: " + .city + ", " + .region + ", " + .country + " (" + .org + ")"' || true
+      - name: Install dependencies
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm -r --filter './packages/**' run build
+      - name: Run TTI benchmark (getrollouts)
+        env:
+          GETROLLOUTS_API_KEY: ${{ secrets.GETROLLOUTS_API_KEY }}
+        run: |
+          npx tsx packages/benchsdk-runner/dist/bin.js run benchmarks/sandbox/tti.bench.ts \
+            --provider getrollouts --iterations "$ITERATIONS" --concurrency "$CONCURRENCY" --no-ingest
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tti-results
+          path: results/burst_tti
+          if-no-files-found: warn
