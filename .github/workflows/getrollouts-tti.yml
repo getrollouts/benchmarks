@@ -25,7 +25,8 @@ jobs:
           node-version: 24
           cache: 'pnpm'
       - name: Runner location
-        run: curl -s -m 10 https://ipinfo.io/json | jq -r '"runner: " + .city + ", " + .region + ", " + .country + " (" + .org + ")"' || true
+        run: |
+          curl -s -m 10 https://ipinfo.io/json | jq -r '"runner " + .city + ", " + .region + ", " + .country + " (" + .org + ")"' || true
       - name: Install dependencies
         run: |
           pnpm install --frozen-lockfile --ignore-scripts
