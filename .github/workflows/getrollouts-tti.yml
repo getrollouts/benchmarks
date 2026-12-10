@@ -66,6 +66,18 @@ jobs:
             echo "== burst of 100, split into create and command"
             python getrollouts-diag/burst.py 100 burst100
           } 2>&1 | tee results/burst_tti/diag.txt
+      # Prototype of a connection-reusing client (one HTTP/2 connection, command via REST),
+      # to see what an own ComputeSDK adapter could reach from this runner. Runs last.
+      - name: Prototype (one HTTP/2 connection, create and command via REST)
+        env:
+          E2B_API_KEY: ${{ secrets.GETROLLOUTS_API_KEY }}
+        run: |
+          {
+            echo "== single sandboxes, own connection each run"
+            for i in 1 2 3 4 5; do node getrollouts-diag/h2burst.mjs 1 single; done
+            echo "== bursts of 100 over one HTTP/2 connection"
+            for i in 1 2 3; do node getrollouts-diag/h2burst.mjs 100 h2burst100; sleep 20; done
+          } 2>&1 | tee results/burst_tti/h2.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
