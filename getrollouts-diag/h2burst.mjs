@@ -3,7 +3,11 @@
 // Difference to the E2B SDK path: one HTTP/2 connection to the API for everything
 // (create and command via the REST endpoint), no per-sandbox hostname, no extra TLS handshakes.
 //
-// Usage: E2B_API_KEY=... node h2burst.mjs <concurrency> [label] [host]
+// COUNT_CONNECT=1 starts every sandbox's clock before the connection exists, like the TTI
+// benchmark does (it builds the provider inside each task, right before timing starts): all
+// sandboxes then wait for the one DNS lookup, TCP and TLS handshake.
+//
+// Usage: E2B_API_KEY=... [COUNT_CONNECT=1] node h2burst.mjs <concurrency> [label] [host]
 import http2 from 'node:http2';
 import { performance } from 'node:perf_hooks';
 
@@ -11,6 +15,7 @@ const N = Number(process.argv[2] || 100);
 const LABEL = process.argv[3] || `h2burst${N}`;
 const HOST = process.argv[4] || process.env.GETROLLOUTS_API_HOST || 'api.getrollouts.dev';
 const KEY = process.env.E2B_API_KEY;
+const COUNT_CONNECT = process.env.COUNT_CONNECT === '1';
 if (!KEY) { console.error('E2B_API_KEY missing'); process.exit(2); }
 
 let session;
@@ -40,9 +45,10 @@ const call = (method, path, body) => new Promise((resolve, reject) => {
   if (data) req.end(data); else req.end();
 });
 
-async function one() {
-  const a = performance.now();
+async function one(start, ready) {
+  const a = start ?? performance.now();
   try {
+    await ready;
     const c = await call('POST', '/sandboxes', { templateID: 'base', timeout: 300 });
     if (c.status !== 201 && c.status !== 200) return { ok: false, err: `create ${c.status} ${c.text.slice(0, 120)}` };
     const id = c.json.sandboxID;
@@ -61,9 +67,16 @@ const q = (v, p) => { v = [...v].sort((x, y) => x - y); return v.length ? v[Math
 const r3 = x => x == null ? null : Math.round(x * 1000) / 1000;
 const s = x => Math.max(0, 100 * (1 - x / 10));
 
-const connectMs = await connect();
+let connectMs, res;
 const t0 = performance.now();
-const res = await Promise.all(Array.from({ length: N }, one));
+if (COUNT_CONNECT) {
+  const ready = connect();
+  res = await Promise.all(Array.from({ length: N }, () => one(t0, ready)));
+  connectMs = await ready;
+} else {
+  connectMs = await connect();
+  res = await Promise.all(Array.from({ length: N }, () => one()));
+}
 const wall = (performance.now() - t0) / 1000;
 await new Promise(r => setTimeout(r, 1500)); // let the DELETEs go out
 session.close();
@@ -76,5 +89,5 @@ const rate = ok.length / N;
 const score = ok.length ? Math.round((0.6 * s(tti.med) + 0.25 * s(tti.p95) + 0.15 * s(tti.p99)) * rate * 10) / 10 : 0;
 const errors = {};
 for (const x of res) if (!x.ok) errors[x.err] = (errors[x.err] || 0) + 1;
-console.log(JSON.stringify({ label: LABEL, n: N, ok: ok.length, connect_s: r3(connectMs / 1000), wall_s: r3(wall),
+console.log(JSON.stringify({ label: LABEL, n: N, ok: ok.length, connect_counted: COUNT_CONNECT, connect_s: r3(connectMs / 1000), wall_s: r3(wall),
   tti, create: stat('create'), cmd: stat('cmd'), score_same_formula: score, errors }));
