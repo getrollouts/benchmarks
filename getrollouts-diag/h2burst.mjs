@@ -9,6 +9,7 @@
 //
 // Usage: E2B_API_KEY=... [COUNT_CONNECT=1] node h2burst.mjs <concurrency> [label] [host]
 import http2 from 'node:http2';
+import dns from 'node:dns';
 import { performance } from 'node:perf_hooks';
 
 const N = Number(process.argv[2] || 100);
@@ -19,9 +20,15 @@ const COUNT_CONNECT = process.env.COUNT_CONNECT === '1';
 if (!KEY) { console.error('E2B_API_KEY missing'); process.exit(2); }
 
 let session;
+let dnsMs = null;
+// DNS lookup timed on its own (same resolver path as a normal connect)
+const lookup = (host, opts, cb) => {
+  const t = performance.now();
+  dns.lookup(host, opts, (...r) => { dnsMs = performance.now() - t; cb(...r); });
+};
 const connect = () => new Promise((resolve, reject) => {
   const t0 = performance.now();
-  session = http2.connect(`https://${HOST}`);
+  session = http2.connect(`https://${HOST}`, { lookup });
   session.once('connect', () => resolve(performance.now() - t0));
   session.once('error', reject);
 });
@@ -89,5 +96,5 @@ const rate = ok.length / N;
 const score = ok.length ? Math.round((0.6 * s(tti.med) + 0.25 * s(tti.p95) + 0.15 * s(tti.p99)) * rate * 10) / 10 : 0;
 const errors = {};
 for (const x of res) if (!x.ok) errors[x.err] = (errors[x.err] || 0) + 1;
-console.log(JSON.stringify({ label: LABEL, n: N, ok: ok.length, connect_counted: COUNT_CONNECT, connect_s: r3(connectMs / 1000), wall_s: r3(wall),
+console.log(JSON.stringify({ label: LABEL, n: N, ok: ok.length, connect_counted: COUNT_CONNECT, connect_s: r3(connectMs / 1000), dns_s: dnsMs == null ? null : r3(dnsMs / 1000), wall_s: r3(wall),
   tti, create: stat('create'), cmd: stat('cmd'), score_same_formula: score, errors }));
