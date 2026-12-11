@@ -14,6 +14,8 @@ import { createosSandbox } from '@computesdk/createos-sandbox';
 import { daytona } from '@computesdk/daytona';
 import { daytonaSandboxOptions } from './daytona-options.js';
 import { e2b } from '@computesdk/e2b';
+// Own test branch only: the @computesdk/getrollouts adapter, built by getrollouts-diag/adapter/build.sh.
+import { getrollouts } from '../../getrollouts-diag/adapter-bundle/getrollouts-adapter.mjs';
 import { ec2Firecrab } from '@computesdk/ec2-firecrab';
 import { freestyle } from '@computesdk/freestyle';
 import { givemeanode } from '@computesdk/givemeanode';
@@ -180,11 +182,11 @@ export const providers: ProviderConfig[] = [
     sandboxOptions: { templateId: 'base-8cpu-16gb', timeout: 600_000 },
   },
   {
-    // getrollouts.dev runs the E2B API, so the stock E2B adapter works with its domain.
+    // getrollouts.dev: own adapter (one shared HTTP/2 connection, commands via REST).
     // Default template (base); the bench only needs `node -v`.
     name: 'getrollouts',
     requiredEnvVars: ['GETROLLOUTS_API_KEY'],
-    createCompute: () => e2b({ apiKey: process.env.GETROLLOUTS_API_KEY!, domain: 'getrollouts.dev' }),
+    createCompute: () => getrollouts({ apiKey: process.env.GETROLLOUTS_API_KEY! }),
   },
   {
     // Self-hosted firecrab host(s) on EC2 — comma-separated SSH targets + key

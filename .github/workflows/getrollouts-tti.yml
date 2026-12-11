@@ -31,6 +31,8 @@ jobs:
         run: |
           pnpm install --frozen-lockfile --ignore-scripts
           pnpm -r --filter './packages/**' run build
+      - name: Build the getrollouts adapter (ComputeSDK monorepo checkout + own package)
+        run: bash getrollouts-diag/adapter/build.sh
       - name: Run TTI benchmark (getrollouts)
         env:
           GETROLLOUTS_API_KEY: ${{ secrets.GETROLLOUTS_API_KEY }}
@@ -40,7 +42,7 @@ jobs:
           E2B_API_KEY: ${{ secrets.GETROLLOUTS_API_KEY }}
         run: |
           echo "@computesdk/e2b in use: $(node -p "require('./node_modules/.pnpm/node_modules/@computesdk/e2b/package.json').version" 2>/dev/null || echo '?')"
-          npx tsx -e "import('@computesdk/e2b').then(async ({ e2b }) => { try { const c = e2b({ apiKey: process.env.GETROLLOUTS_API_KEY, domain: 'getrollouts.dev' }); const s = await c.sandbox.create(); const r = await s.runCommand('node -v'); console.log('preflight ok', (r.stdout || '').trim()); await s.destroy(); } catch (e) { console.log('preflight failed:', String(e && e.message || e).slice(0, 300)); } })" || true
+          npx tsx -e "import('./getrollouts-diag/adapter-bundle/getrollouts-adapter.mjs').then(async ({ getrollouts }) => { try { const c = getrollouts({ apiKey: process.env.GETROLLOUTS_API_KEY }); const s = await c.sandbox.create(); const r = await s.runCommand('node -v'); console.log('preflight ok', (r.stdout || '').trim()); await s.destroy(); } catch (e) { console.log('preflight failed:', String(e && e.message || e).slice(0, 300)); } })" || true
           npx tsx packages/benchsdk-runner/dist/bin.js run benchmarks/sandbox/tti.bench.ts \
             --provider getrollouts --iterations "$ITERATIONS" --concurrency "$CONCURRENCY" --no-ingest
       # Diagnostics after the benchmark, so they cannot influence it: network round trips to the API
