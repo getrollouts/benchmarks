@@ -1,0 +1,62 @@
+name: getrollouts - latency diagnosis
+
+# One-off diagnosis, runs alone on a GitHub-hosted runner: round trip, first-request cost and
+# per-step wall time of create, exec, snapshot, restore and destroy through the same adapter
+# and options as the stealth suites. Not a benchmark; nothing is ingested.
+
+on:
+  workflow_dispatch:
+    inputs:
+      adapter_ref:
+        description: 'Branch or commit of getrollouts/computesdk to build the adapter from'
+        default: 'getrollouts-files-volumes'
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GETROLLOUTS_API_KEY: ${{ secrets.GETROLLOUTS_API_KEY }}
+      GETROLLOUTS_DOMAIN: ${{ secrets.GETROLLOUTS_DOMAIN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the adapter from getrollouts/computesdk and lay it over the locked one
+        run: |
+          set -euo pipefail
+          git clone -q --filter=blob:none https://github.com/getrollouts/computesdk.git /tmp/sdk
+          git -C /tmp/sdk checkout -q "${{ inputs.adapter_ref }}"
+          echo "adapter: $(git -C /tmp/sdk log --oneline -1)"
+          cd /tmp/sdk/packages/getrollouts
+          npx -y esbuild@0.25.10 src/index.ts --bundle --platform=node --format=cjs --external:@computesdk/provider --outfile=/tmp/adapter/index.js
+          npx -y esbuild@0.25.10 src/index.ts --bundle --platform=node --format=esm --external:@computesdk/provider --outfile=/tmp/adapter/index.mjs
+          cd "$GITHUB_WORKSPACE"
+          T=$(find node_modules/.pnpm -maxdepth 4 -type d -path '*@computesdk+getrollouts*/node_modules/@computesdk/getrollouts' | head -1)
+          test -n "$T"
+          cp /tmp/adapter/index.js /tmp/adapter/index.mjs "$T/dist/"
+
+      - name: Runner location
+        run: curl -s https://ipinfo.io/json | grep -E '"(city|region|country|org)"' || true
+
+      - name: Diagnose
+        run: npx tsx benchmarks/stealth/scripts/getrollouts-diag.ts 2>&1 | tee diag.log
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: getrollouts-diag
+          path: diag.log
+          retention-days: 14
