@@ -1,0 +1,113 @@
+name: getrollouts - all sandbox suites
+
+# Runs every sandbox suite getrollouts takes part in, against getrollouts.dev only, on GitHub-hosted runners.
+# The adapter is built from getrollouts/computesdk (adapter_ref) and laid over the locked @computesdk/getrollouts,
+# so unreleased adapter changes are measured. Results stay in this run (--no-ingest), one artifact per suite.
+# Left out: sandbox-burst-tti-1k (1000 sandboxes at once) and sandbox-soak (needs sandboxes beyond 24 h).
+
+on:
+  workflow_dispatch:
+    inputs:
+      adapter_ref:
+        description: 'Branch or commit of getrollouts/computesdk to build the adapter from'
+        default: 'getrollouts-files-volumes'
+      tti_concurrency:
+        description: 'Concurrent sandboxes for the TTI suite'
+        default: '100'
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    name: ${{ matrix.suite }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        suite:
+          - stealth/sandbox/cpu.bench.ts
+          - stealth/sandbox/filesystem-snapshot.bench.ts
+          - stealth/sandbox/oci-tti.bench.ts
+          - stealth/sandbox/os-capabilities.bench.ts
+          - stealth/sandbox/rootfs.bench.ts
+          - stealth/sandbox/sandbox-burst-survival.bench.ts
+          - stealth/sandbox/sandbox-ci-capabilities.bench.ts
+          - stealth/sandbox/sandbox-cpu-burst.bench.ts
+          - stealth/sandbox/sandbox-criu.bench.ts
+          - stealth/sandbox/sandbox-fidelity.bench.ts
+          - stealth/sandbox/sandbox-fs-api.bench.ts
+          - stealth/sandbox/sandbox-fs-io.bench.ts
+          - stealth/sandbox/sandbox-heavy-snapshot.bench.ts
+          - stealth/sandbox/sandbox-pause-resume.bench.ts
+          - stealth/sandbox/sandbox-reliability.bench.ts
+          - stealth/sandbox/sandbox-snapshot-fanout.bench.ts
+          - stealth/sandbox/sandbox-snapshot.bench.ts
+          - stealth/sandbox/volumes.bench.ts
+          - sandbox/tti.bench.ts
+          - sandbox/dax.bench.ts
+    env:
+      GETROLLOUTS_API_KEY: ${{ secrets.GETROLLOUTS_API_KEY }}
+      GETROLLOUTS_DOMAIN: ${{ secrets.GETROLLOUTS_DOMAIN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the adapter from getrollouts/computesdk and lay it over the locked one
+        run: |
+          set -euo pipefail
+          git clone -q --filter=blob:none https://github.com/getrollouts/computesdk.git /tmp/sdk
+          git -C /tmp/sdk checkout -q "${{ inputs.adapter_ref }}"
+          echo "adapter: $(git -C /tmp/sdk log --oneline -1)"
+          cd /tmp/sdk/packages/getrollouts
+          npx -y esbuild@0.25.10 src/index.ts --bundle --platform=node --format=cjs --external:@computesdk/provider --outfile=/tmp/adapter/index.js
+          npx -y esbuild@0.25.10 src/index.ts --bundle --platform=node --format=esm --external:@computesdk/provider --outfile=/tmp/adapter/index.mjs
+          cd "$GITHUB_WORKSPACE"
+          T=$(find node_modules/.pnpm -maxdepth 4 -type d -path '*@computesdk+getrollouts*/node_modules/@computesdk/getrollouts' | head -1)
+          test -n "$T"
+          cp /tmp/adapter/index.js /tmp/adapter/index.mjs "$T/dist/"
+          grep -q "VOLUME_ID_RE" "$T/dist/index.js" && echo "adapter overlaid: $T"
+
+      - name: Materialize the OCI template
+        if: matrix.suite == 'stealth/sandbox/oci-tti.bench.ts'
+        run: pnpm stealth:materialize:oci-tti --provider getrollouts
+
+      - name: Run
+        run: |
+          set -o pipefail
+          EXTRA=()
+          if [ "${{ matrix.suite }}" = "sandbox/tti.bench.ts" ]; then
+            EXTRA=(--iterations "${{ inputs.tti_concurrency }}" --concurrency "${{ inputs.tti_concurrency }}")
+          fi
+          npx tsx packages/benchsdk-runner/dist/bin.js run "benchmarks/${{ matrix.suite }}" \
+            --provider getrollouts --no-ingest "${EXTRA[@]}" 2>&1 | tee /tmp/run.log
+
+      - name: Summary line
+        if: always()
+        run: |
+          S="${{ matrix.suite }}"
+          N=$(echo "$S" | tr '/.' '__')
+          mkdir -p out
+          { echo "## $S"; grep -E 'Task [0-9]+/[0-9]+:|Done:|checksPassed' /tmp/run.log | sed -E 's/(.{600}).*/\1 .../' || true; } > "out/$N.md"
+          cat "out/$N.md" >> "$GITHUB_STEP_SUMMARY"
+          cp /tmp/run.log "out/$N.log" || true
+          cp -r results "out/$N-results" 2>/dev/null || true
+          echo "N=$N" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ env.N }}
+          path: out/
+          retention-days: 14
