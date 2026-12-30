@@ -46,8 +46,84 @@ jobs:
           - stealth/sandbox/sandbox-snapshot-fanout.bench.ts
           - stealth/sandbox/sandbox-snapshot.bench.ts
           - stealth/sandbox/volumes.bench.ts
-          - sandbox/tti.bench.ts
           - sandbox/dax.bench.ts
+    env:
+      GETROLLOUTS_API_KEY: ${{ secrets.GETROLLOUTS_API_KEY }}
+      GETROLLOUTS_DOMAIN: ${{ secrets.GETROLLOUTS_DOMAIN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the adapter from getrollouts/computesdk and lay it over the locked one
+        run: |
+          set -euo pipefail
+          git clone -q --filter=blob:none https://github.com/getrollouts/computesdk.git /tmp/sdk
+          git -C /tmp/sdk checkout -q "${{ inputs.adapter_ref }}"
+          echo "adapter: $(git -C /tmp/sdk log --oneline -1)"
+          cd /tmp/sdk/packages/getrollouts
+          npx -y esbuild@0.25.10 src/index.ts --bundle --platform=node --format=cjs --external:@computesdk/provider --outfile=/tmp/adapter/index.js
+          npx -y esbuild@0.25.10 src/index.ts --bundle --platform=node --format=esm --external:@computesdk/provider --outfile=/tmp/adapter/index.mjs
+          cd "$GITHUB_WORKSPACE"
+          T=$(find node_modules/.pnpm -maxdepth 4 -type d -path '*@computesdk+getrollouts*/node_modules/@computesdk/getrollouts' | head -1)
+          test -n "$T"
+          cp /tmp/adapter/index.js /tmp/adapter/index.mjs "$T/dist/"
+          grep -q "VOLUME_ID_RE" "$T/dist/index.js" && echo "adapter overlaid: $T"
+
+      - name: Materialize the OCI template
+        if: matrix.suite == 'stealth/sandbox/oci-tti.bench.ts'
+        run: pnpm stealth:materialize:oci-tti --provider getrollouts
+
+      - name: Run
+        run: |
+          set -o pipefail
+          EXTRA=()
+          if [ "${{ matrix.suite }}" = "sandbox/tti.bench.ts" ]; then
+            EXTRA=(--iterations "${{ inputs.tti_concurrency }}" --concurrency "${{ inputs.tti_concurrency }}")
+          fi
+          npx tsx packages/benchsdk-runner/dist/bin.js run "benchmarks/${{ matrix.suite }}" \
+            --provider getrollouts --no-ingest "${EXTRA[@]}" 2>&1 | tee /tmp/run.log
+
+      - name: Summary line
+        if: always()
+        run: |
+          S="${{ matrix.suite }}"
+          N=$(echo "$S" | tr '/.' '__')
+          mkdir -p out
+          { echo "## $S"; grep -E 'Task [0-9]+/[0-9]+:|Done:|checksPassed' /tmp/run.log | sed -E 's/(.{600}).*/\1 .../' || true; } > "out/$N.md"
+          cat "out/$N.md" >> "$GITHUB_STEP_SUMMARY"
+          cp /tmp/run.log "out/$N.log" || true
+          cp -r results "out/$N-results" 2>/dev/null || true
+          echo "N=$N" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ env.N }}
+          path: out/
+          retention-days: 14
+
+  tti:
+    name: ${{ matrix.suite }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    # Runs alone after every other suite: its 100 concurrent sandboxes would otherwise share the team's
+    # concurrency limit with the suites running next to it.
+    needs: suite
+    if: always()
+    strategy:
+      fail-fast: false
+      matrix:
+        suite:
+          - sandbox/tti.bench.ts
     env:
       GETROLLOUTS_API_KEY: ${{ secrets.GETROLLOUTS_API_KEY }}
       GETROLLOUTS_DOMAIN: ${{ secrets.GETROLLOUTS_DOMAIN }}
