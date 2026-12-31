@@ -1,0 +1,108 @@
+name: getrollouts - sandbox soak
+
+# Daily soak shift for getrollouts, the same method as ComputeSDK's stealth soak (one ~6 h shift per day, the
+# sandbox keeps running between shifts, the next day's shift reattaches and checks the 24 h hash chain).
+# Lives on the default branch because GitHub only runs schedules from there; the code it runs is the
+# getrollouts-bench branch, with the adapter built from getrollouts/computesdk (adapter_ref) laid over the locked one.
+# Results stay in this run (--no-ingest). The per-provider state file is kept in the Actions cache between shifts.
+# GitHub-hosted jobs end after 6 h, so the shift is 340 min instead of ComputeSDK's 355 min.
+
+on:
+  schedule:
+    # 01:20 UTC, apart from ComputeSDK's own soak (00:00 UTC) on the benchmark team.
+    - cron: '20 1 * * *'
+  workflow_dispatch:
+    inputs:
+      adapter_ref:
+        description: 'Branch or commit of getrollouts/computesdk to build the adapter from'
+        default: 'getrollouts-bench-adapter'
+      shift_minutes:
+        description: 'Shift window in minutes'
+        default: '340'
+
+concurrency:
+  # A queued shift waits for the running one: the sandbox and its state file are shared between shifts.
+  group: getrollouts-soak
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      GETROLLOUTS_API_KEY: ${{ secrets.GETROLLOUTS_API_KEY }}
+      GETROLLOUTS_DOMAIN: ${{ secrets.GETROLLOUTS_DOMAIN }}
+      ADAPTER_REF: ${{ github.event.inputs.adapter_ref || 'getrollouts-bench-adapter' }}
+      SHIFT_MINUTES: ${{ github.event.inputs.shift_minutes || '340' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: getrollouts-bench
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the adapter from getrollouts/computesdk and lay it over the locked one
+        run: |
+          set -euo pipefail
+          git clone -q --filter=blob:none https://github.com/getrollouts/computesdk.git /tmp/sdk
+          git -C /tmp/sdk checkout -q "$ADAPTER_REF"
+          echo "adapter: $(git -C /tmp/sdk log --oneline -1)"
+          cd /tmp/sdk/packages/getrollouts
+          npx -y esbuild@0.25.10 src/index.ts --bundle --platform=node --format=cjs --external:@computesdk/provider --outfile=/tmp/adapter/index.js
+          npx -y esbuild@0.25.10 src/index.ts --bundle --platform=node --format=esm --external:@computesdk/provider --outfile=/tmp/adapter/index.mjs
+          cd "$GITHUB_WORKSPACE"
+          T=$(find node_modules/.pnpm -maxdepth 4 -type d -path '*@computesdk+getrollouts*/node_modules/@computesdk/getrollouts' | head -1)
+          test -n "$T"
+          cp /tmp/adapter/index.js /tmp/adapter/index.mjs "$T/dist/"
+          grep -q "VOLUME_ID_RE" "$T/dist/index.js" && echo "adapter overlaid: $T"
+
+      - name: Restore soak state
+        uses: actions/cache/restore@v4
+        with:
+          path: results/sandbox_soak/state/getrollouts.json
+          key: getrollouts-soak-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            getrollouts-soak-state-
+
+      - name: Run one shift
+        run: |
+          set -o pipefail
+          export SOAK_SHIFT_MS=$(( SHIFT_MINUTES * 60000 ))
+          export SOAK_EPOCH_MS=86400000
+          export SOAK_CHECK_INTERVAL_MS=60000
+          npx tsx packages/benchsdk-runner/dist/bin.js run benchmarks/stealth/sandbox/sandbox-soak.bench.ts \
+            --provider getrollouts --iterations 1 --no-ingest 2>&1 | tee /tmp/run.log
+
+      - name: Save soak state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: results/sandbox_soak/state/getrollouts.json
+          key: getrollouts-soak-state-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Summary
+        if: always()
+        run: |
+          mkdir -p out
+          { echo "## stealth/sandbox/sandbox-soak.bench.ts"; grep -E 'Task [0-9]+/[0-9]+:|Done:|soak shift|dayCheck' /tmp/run.log | sed -E 's/(.{900}).*/\1 .../' || true; } > out/soak.md
+          cat out/soak.md >> "$GITHUB_STEP_SUMMARY"
+          cp /tmp/run.log out/soak.log || true
+          cp -r results out/results 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stealth_sandbox_sandbox-soak_bench_ts
+          path: out/
+          retention-days: 14
