@@ -11,7 +11,9 @@ on:
     inputs:
       adapter_ref:
         description: 'Branch or commit of getrollouts/computesdk to build the adapter from'
-        default: 'getrollouts-files-volumes'
+        # Own branch for our runs: getrollouts-files-volumes is the head of the open upstream PR #1626,
+        # getrollouts-bench-adapter carries changes on top that are not part of that PR.
+        default: 'getrollouts-bench-adapter'
       tti_concurrency:
         description: 'Concurrent sandboxes for the TTI suite'
         default: '100'
