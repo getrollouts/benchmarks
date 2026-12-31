@@ -21,7 +21,9 @@ jobs:
     timeout-minutes: 30
     env:
       E2B_API_KEY: ${{ secrets.GETROLLOUTS_API_KEY }}
-      E2B_DOMAIN: ${{ secrets.GETROLLOUTS_DOMAIN }}
+      # The repo has no GETROLLOUTS_DOMAIN secret (the adapter defaults to getrollouts.dev). Without a domain the e2b SDK
+      # falls back to E2B's own API, so the domain is set here and checked before the key is used.
+      E2B_DOMAIN: ${{ secrets.GETROLLOUTS_DOMAIN || 'getrollouts.dev' }}
       TEMPLATE: ${{ inputs.template }}
     steps:
       - uses: actions/setup-python@v5
@@ -29,6 +31,9 @@ jobs:
           python-version: '3.12'
       - name: Install
         run: pip install --quiet 'e2b>=2.0,<3'
+      - name: Check domain
+        run: |
+          case "$E2B_DOMAIN" in getrollouts.dev|*.getrollouts.dev) echo "domain ok: $E2B_DOMAIN";; *) echo "refusing: domain '$E2B_DOMAIN'"; exit 1;; esac
       - name: Runner baseline
         run: |
           set +e
@@ -45,6 +50,8 @@ jobs:
         run: |
           import os, time, concurrent.futures as cf
           from e2b import Sandbox
+          dom = os.environ.get("E2B_DOMAIN", "")
+          assert dom == "getrollouts.dev" or dom.endswith(".getrollouts.dev"), "refusing domain %r" % dom
           out = open(os.environ["GITHUB_STEP_SUMMARY"], "a")
           def say(*a):
               line = " ".join(str(x) for x in a)
