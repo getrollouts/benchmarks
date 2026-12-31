@@ -1,0 +1,86 @@
+name: getrollouts - network probe
+
+# One-off measurement from a GitHub-hosted runner (same runner type as the benchmark suites): how fast files move
+# between the runner and a getrollouts.dev sandbox, with one stream and with 4 parallel streams, and how fast the
+# runner downloads from a reference server in Europe. Explains the sandbox-fs-api throughput (about 6 MB/s write,
+# 8 MB/s read in run 52967656146). Uses the mirror team key; creates one sandbox and deletes it at the end.
+
+on:
+  workflow_dispatch:
+    inputs:
+      template:
+        description: 'Template for the probe sandbox'
+        default: 'base'
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      E2B_API_KEY: ${{ secrets.GETROLLOUTS_API_KEY }}
+      E2B_DOMAIN: ${{ secrets.GETROLLOUTS_DOMAIN }}
+      TEMPLATE: ${{ inputs.template }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install
+        run: pip install --quiet 'e2b>=2.0,<3'
+      - name: Runner baseline
+        run: |
+          set +e
+          echo "## Runner baseline" | tee -a "$GITHUB_STEP_SUMMARY"
+          for u in https://fsn1-speed.hetzner.com/100MB.bin https://ash-speed.hetzner.com/100MB.bin; do
+            curl -s -o /dev/null -w "download $u: %{speed_download} B/s in %{time_total} s (HTTP %{http_code})\n" "$u" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          for h in "api.$E2B_DOMAIN" fsn1-speed.hetzner.com; do
+            curl -s -o /dev/null -w "tcp connect $h: %{time_connect} s, tls %{time_appconnect} s\n" "https://$h/" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          sysctl net.ipv4.tcp_congestion_control net.ipv4.tcp_rmem net.ipv4.tcp_wmem | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Sandbox file transfer
+        shell: python
+        run: |
+          import os, time, concurrent.futures as cf
+          from e2b import Sandbox
+          out = open(os.environ["GITHUB_STEP_SUMMARY"], "a")
+          def say(*a):
+              line = " ".join(str(x) for x in a)
+              print(line, flush=True); out.write(line + "\n"); out.flush()
+          say("## Sandbox file transfer (template %s)" % os.environ["TEMPLATE"])
+          t = time.perf_counter()
+          sbx = Sandbox.create(os.environ["TEMPLATE"], timeout=900)
+          say("create %.0f ms" % ((time.perf_counter() - t) * 1000))
+          try:
+              small = b"x" * 1024
+              lat = []
+              for i in range(10):
+                  t = time.perf_counter(); sbx.files.write("/tmp/s%d" % i, small); lat.append((time.perf_counter() - t) * 1000)
+              say("write 1 KB x10 ms:", [round(x) for x in lat])
+              for mb in (16, 64, 128):
+                  data = os.urandom(mb << 20)
+                  t = time.perf_counter(); sbx.files.write("/tmp/f%d.bin" % mb, data); w = time.perf_counter() - t
+                  t = time.perf_counter(); back = sbx.files.read("/tmp/f%d.bin" % mb, format="bytes"); r = time.perf_counter() - t
+                  ok = bytes(back) == data
+                  say("1 stream %3d MB: write %6.2f s = %6.1f MB/s, read %6.2f s = %6.1f MB/s, ok=%s" % (mb, w, mb * 1.048576 / w, r, mb * 1.048576 / r, ok))
+                  sbx.files.remove("/tmp/f%d.bin" % mb)
+              for n, mb in ((4, 32),):
+                  parts = [os.urandom(mb << 20) for _ in range(n)]
+                  t = time.perf_counter()
+                  with cf.ThreadPoolExecutor(n) as ex:
+                      list(ex.map(lambda i: sbx.files.write("/tmp/p%d.bin" % i, parts[i]), range(n)))
+                  w = time.perf_counter() - t
+                  t = time.perf_counter()
+                  with cf.ThreadPoolExecutor(n) as ex:
+                      backs = list(ex.map(lambda i: bytes(sbx.files.read("/tmp/p%d.bin" % i, format="bytes")), range(n)))
+                  r = time.perf_counter() - t
+                  ok = backs == parts
+                  tot = n * mb * 1.048576
+                  say("%d streams x %d MB: write %6.2f s = %6.1f MB/s, read %6.2f s = %6.1f MB/s, ok=%s" % (n, mb, w, tot / w, r, tot / r, ok))
+                  for i in range(n):
+                      sbx.files.remove("/tmp/p%d.bin" % i)
+          finally:
+              sbx.kill()
+              say("sandbox deleted")
