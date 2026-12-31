@@ -45,6 +45,11 @@ jobs:
             curl -s -o /dev/null -w "tcp connect $h: %{time_connect} s, tls %{time_appconnect} s\n" "https://$h/" | tee -a "$GITHUB_STEP_SUMMARY"
           done
           sysctl net.ipv4.tcp_congestion_control net.ipv4.tcp_rmem net.ipv4.tcp_wmem | tee -a "$GITHUB_STEP_SUMMARY"
+          # Upload capacity of the runner itself (sandbox writes are uploads from the runner): 1 and 4 streams to Cloudflare.
+          head -c 50000000 /dev/urandom > /tmp/up.bin
+          curl -s -o /dev/null -X POST --data-binary @/tmp/up.bin -w "upload 1 stream cloudflare: %{speed_upload} B/s in %{time_total} s (HTTP %{http_code})\n" https://speed.cloudflare.com/__up | tee -a "$GITHUB_STEP_SUMMARY"
+          t0=$(date +%s.%N); for i in 1 2 3 4; do curl -s -o /dev/null -X POST --data-binary @/tmp/up.bin https://speed.cloudflare.com/__up & done; wait; t1=$(date +%s.%N)
+          python3 -c "print('upload 4 streams cloudflare: 200 MB in %.2f s = %.1f MB/s' % ($t1-$t0, 200/($t1-$t0)))" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Sandbox file transfer
         shell: python
         run: |
