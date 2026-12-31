@@ -3,6 +3,7 @@ name: getrollouts - all sandbox suites
 # Runs every sandbox suite getrollouts takes part in, against getrollouts.dev only, on GitHub-hosted runners.
 # The adapter is built from getrollouts/computesdk (adapter_ref) and laid over the locked @computesdk/getrollouts,
 # so unreleased adapter changes are measured. Results stay in this run (--no-ingest), one artifact per suite.
+# Suites run one after another with a short pause, like ComputeSDK's own runs (one suite at a time per provider).
 # Left out: sandbox-burst-tti-1k (1000 sandboxes at once) and sandbox-soak (needs sandboxes beyond 24 h).
 
 on:
@@ -25,7 +26,10 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      max-parallel: 4
+      # One suite at a time: ComputeSDK runs each suite in its own workflow at its own time, never several suites
+      # against one provider at once. In parallel the suites shared the provider's nodes and the team limit
+      # (run 52866782103: CPU xlarge 10 instead of 13-20 GB/s).
+      max-parallel: 1
       matrix:
         suite:
           - stealth/sandbox/cpu.bench.ts
@@ -51,6 +55,8 @@ jobs:
       GETROLLOUTS_API_KEY: ${{ secrets.GETROLLOUTS_API_KEY }}
       GETROLLOUTS_DOMAIN: ${{ secrets.GETROLLOUTS_DOMAIN }}
     steps:
+      - name: Short pause so the previous suite's sandboxes are gone
+        run: sleep 30
       - uses: actions/checkout@v4
 
       - uses: pnpm/action-setup@v4
@@ -128,6 +134,8 @@ jobs:
       GETROLLOUTS_API_KEY: ${{ secrets.GETROLLOUTS_API_KEY }}
       GETROLLOUTS_DOMAIN: ${{ secrets.GETROLLOUTS_DOMAIN }}
     steps:
+      - name: Short pause so the previous suite's sandboxes are gone
+        run: sleep 30
       - uses: actions/checkout@v4
 
       - uses: pnpm/action-setup@v4
